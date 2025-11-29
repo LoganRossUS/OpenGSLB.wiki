@@ -28,14 +28,14 @@ This is the foundational sprint for the OpenGSLB project. Before we can effectiv
 As a developer, I need a properly configured GitHub repository so that the team can collaborate effectively following our defined workflow.
 
 **Acceptance Criteria**:
-- [ ] Repository has main and develop branches
-- [ ] Branch protection rules configured for main branch (require PR, require review)
-- [ ] Branch protection rules configured for develop branch
-- [ ] Team members have appropriate access levels
-- [ ] .gitignore file configured for Go projects
-- [ ] Repository structure matches our package layout plan
-- [ ] README.md provides project overview
-- [ ] LICENSE file (MIT) is present
+- [x] Repository has main and develop branches
+- [x] Branch protection rules configured for main branch (require PR, require review)
+- [x] Branch protection rules configured for develop branch
+- [x] Team members have appropriate access levels
+- [x] .gitignore file configured for Go projects
+- [x] Repository structure matches our package layout plan
+- [x] README.md provides project overview
+- [x] LICENSE file (MIT) is present
 
 **Tasks**:
 - Configure branch protection for main (require 1 review, status checks)
@@ -60,13 +60,13 @@ As a developer, I need a properly configured GitHub repository so that the team 
 As a developer, I need automated build and test pipelines so that code quality is maintained and issues are caught early.
 
 **Acceptance Criteria**:
-- [ ] GitHub Actions workflow triggers on PR to main/develop
-- [ ] Workflow runs Go unit tests
-- [ ] Workflow runs golangci-lint for code quality
-- [ ] Workflow reports status back to PR (pass/fail)
-- [ ] Build status badge added to README
-- [ ] Failed checks block PR merging
-- [ ] Workflow runs on multiple Go versions (1.21, 1.22)
+- [x] GitHub Actions workflow triggers on PR to main/develop
+- [x] Workflow runs Go unit tests
+- [x] Workflow runs golangci-lint for code quality
+- [x] Workflow reports status back to PR (pass/fail)
+- [x] Build status badge added to README
+- [x] Failed checks block PR merging
+- [x] Workflow runs on multiple Go versions (1.21, 1.22)
 
 **Tasks**:
 - Create .github/workflows/ci.yml
@@ -98,14 +98,14 @@ As a developer, I need automated build and test pipelines so that code quality i
 As a developer, I need automated Docker image building so that deployable artifacts are created consistently and stored in a container registry.
 
 **Acceptance Criteria**:
-- [ ] Dockerfile created with multi-stage build
-- [ ] GitHub Actions workflow builds Docker image on merge to main
-- [ ] Images pushed to GitHub Container Registry (ghcr.io)
-- [ ] Images tagged with version, branch, and commit SHA
-- [ ] Images tagged as 'latest' for main branch
-- [ ] .dockerignore configured to optimize build
-- [ ] Container registry linked to repository
-- [ ] Image is publicly accessible
+- [x] Dockerfile created with multi-stage build
+- [x] GitHub Actions workflow builds Docker image on merge to main
+- [x] Images pushed to GitHub Container Registry (ghcr.io)
+- [x] Images tagged with version, branch, and commit SHA
+- [x] Images tagged as 'latest' for main branch
+- [x] .dockerignore configured to optimize build
+- [x] Container registry linked to repository
+- [x] Image is publicly accessible
 
 **Tasks**:
 - Create Dockerfile with build and runtime stages
