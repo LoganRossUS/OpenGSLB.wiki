@@ -1,457 +1,192 @@
-# Sprint 5 Planning - OpenGSLB Intelligence
+# Sprint 5 Planning - Agent-Overwatch Architecture
 
 ## Sprint Overview
 
 **Sprint Duration**: 2 weeks  
-**Sprint Goal**: Add intelligent routing capabilities with geolocation and latency-based algorithms, operational tooling, and observability improvements  
+**Sprint Goal**: Re-architect OpenGSLB to the simplified agent-overwatch model, removing Raft/cluster complexity while maintaining enterprise-grade reliability  
 **Sprint Dates**: [Add your dates]
 
 ## Sprint Context
 
-Sprint 4 delivered the distributed architecture foundation—Raft consensus, gossip protocol, predictive health monitoring, and leader-only DNS serving. Sprint 5 builds on this foundation to add intelligent routing algorithms that leverage the distributed health data, along with operational tooling to manage and monitor the system.
+### The Pivot
 
-### What We Have Now (Post-Sprint 4)
+Sprint 4 implemented a Raft-based cluster architecture. After operational analysis, we've identified that this added complexity without proportional benefit:
 
-**Deployment Modes:**
-- Standalone mode (single node, backward compatible)
-- Cluster mode (3/5-node Raft consensus)
+- **Raft consensus**: Required odd-numbered clusters, added leader election latency, didn't solve VIP failover
+- **VRRP/Anycast**: Would require network team involvement for every deployment
+- **Cluster coordination**: Created operational overhead
 
-**Routing Algorithms:**
-- Round-robin
-- Weighted
-- Active/Standby (Failover)
+### The Insight
 
-**Health Checking:**
-- HTTP/HTTPS checks
-- TCP checks
-- Predictive health monitoring (agent-side)
-- External veto (overwatch validation)
-- Gossip-based health propagation
+**DNS clients already have built-in redundancy.** When configured with multiple nameservers (`resolv.conf`), clients automatically retry on failure (~2s timeout). This eliminates the need for complex VIP failover mechanisms.
 
-**Infrastructure:**
-- Leader-only DNS serving
-- Embedded KV store (bbolt standalone, Raft-replicated cluster)
-- Configuration hot-reload (SIGHUP)
-- Prometheus metrics
-- Health status REST API
+### What We're Removing
 
-### What Users Need Next
+| Component | Status | Rationale |
+|-----------|--------|-----------|
+| Raft consensus (hashicorp/raft) | **Remove** | Unnecessary complexity |
+| Leader election | **Remove** | No leader needed—all Overwatches independent |
+| `--mode=cluster` | **Remove** | Replaced by multiple independent Overwatches |
+| Leader-only DNS serving | **Remove** | All Overwatches serve DNS |
+| VRRP/VIP management | **Never added** | DNS client retry is sufficient |
+| Cluster state replication | **Remove** | Each Overwatch maintains own state |
 
-1. **Geolocation routing** - Route clients to nearest datacenter
-2. **Latency-based routing** - Route to fastest responding server
-3. **Grafana dashboards** - Pre-built monitoring dashboards
-4. **CLI management tool** - Operational command-line interface
-5. **Configuration includes** - Multi-file configuration support
+### What We're Keeping/Refining
+
+| Component | Status | Changes |
+|-----------|--------|---------|
+| Gossip protocol (memberlist) | **Keep** | Agent → Overwatch only (no Overwatch ↔ Overwatch) |
+| Predictive health | **Keep** | Agent-side, unchanged |
+| External validation | **Keep** | Now called "Overwatch validation" |
+| bbolt KV store | **Keep** | Per-Overwatch, independent |
+| Health check framework | **Keep** | Used by both agents and Overwatches |
+| DNS server | **Keep** | All Overwatches serve authoritatively |
+| Routing algorithms | **Keep** | All existing algorithms |
+
+### What We're Adding
+
+| Component | Description |
+|-----------|-------------|
+| Agent mode refactor | Cleaner separation, multi-backend support |
+| Overwatch mode | Replaces standalone + cluster, serves DNS + validates |
+| Agent identity (TOFU) | Certificate pinning with service tokens |
+| Mandatory gossip encryption | No opt-out for security |
+| DNSSEC (default enabled) | With key sync between Overwatches |
+| External override API | For CloudWatch/Watcher integration |
+| Heartbeat mechanism | Explicit agent keepalive |
 
 ---
 
 ## User Stories
 
-### Story 1: Geolocation Routing Algorithm
+### Story 1: Remove Raft and Cluster Infrastructure
+
+**Priority**: Critical  
+**Estimate**: 5 story points
+
+**Description**:  
+Remove all Raft consensus code and cluster coordination to simplify the codebase.
+
+**Acceptance Criteria**:
+
+- [ ] Remove `pkg/cluster/raft.go` and related files
+- [ ] Remove `--mode=cluster` flag
+- [ ] Remove leader election logic
+- [ ] Remove leader-only DNS check in handler
+- [ ] Remove Raft-replicated store implementation
+- [ ] Update `--mode` flag to accept only `agent` or `overwatch`
+- [ ] Remove `hashicorp/raft` dependency from go.mod
+- [ ] All existing standalone tests still pass
+- [ ] CI pipeline passes
+
+**Tasks**:
+
+- Delete `pkg/cluster/` directory (Raft implementation)
+- Update `cmd/opengslb/main.go` to remove cluster init path
+- Update DNS handler to remove `LeaderChecker` interface
+- Update configuration types to remove cluster settings
+- Update go.mod to remove hashicorp/raft
+- Run `go mod tidy`
+- Update/remove affected unit tests
+- Verify build succeeds
+
+**Files to Remove**:
+```
+pkg/cluster/
+├── raft.go           # DELETE
+├── raft_fsm.go       # DELETE
+├── raft_transport.go # DELETE
+├── leader.go         # DELETE
+└── cluster_test.go   # DELETE
+```
+
+**Definition of Done**:
+- No Raft code remains
+- `--mode=cluster` rejected with clear error
+- Codebase compiles and tests pass
+
+---
+
+### Story 2: Refactor Agent Mode
 
 **Priority**: Critical  
 **Estimate**: 8 story points
 
 **Description**:  
-As an operator, I need to route clients to the nearest datacenter based on their IP address so that latency is minimized for global users.
+Refactor agent mode to support multiple backends per agent, explicit heartbeats, and improved identity management.
 
 **Acceptance Criteria**:
 
-- [ ] GeoIP database integration (MaxMind GeoLite2-Country)
-- [ ] Geolocation router implementation in `pkg/routing/geo.go`
-- [ ] Region-to-country/continent mapping configuration
-- [ ] Fallback to default region when geo lookup fails
-- [ ] Graceful handling of private/unroutable IPs
-- [ ] Database loading with file watching for updates
-- [ ] Unit tests with mock geo lookups
-- [ ] Integration test verifying geo-based routing
-- [ ] Documentation for GeoIP database setup
+- [ ] Agent can register multiple backends (services) per instance
+- [ ] Each backend has independent health check configuration
+- [ ] Heartbeat mechanism with configurable interval
+- [ ] Service token authentication (pre-shared)
+- [ ] Self-signed certificate generation for TOFU
+- [ ] Gossip publishes to ALL configured Overwatch nodes
+- [ ] Predictive health signals per backend
+- [ ] Agent does NOT serve DNS (enforced)
+- [ ] Graceful shutdown deregisters all backends
+- [ ] Unit tests for new agent functionality
 
 **Tasks**:
 
-- Add `oschwald/geoip2-golang` dependency
-- Implement `GeoRouter` in `pkg/routing/geo.go`
-- Create region-to-location mapping in configuration
-- Add `routing_algorithm: geolocation` support in factory
-- Implement database loading and caching
-- Add configuration validation for geo settings
-- Write unit tests with mock database
-- Write integration test
-- Document GeoIP database setup and update process
-- Add example configuration
-
-**Configuration Example**:
-
-```yaml
-geolocation:
-  database_path: "/var/lib/opengslb/GeoLite2-Country.mmdb"
-  default_region: us-east-1  # Fallback when lookup fails
-
-regions:
-  - name: us-east-1
-    countries: ["US", "CA", "MX"]
-    continents: ["NA"]
-    servers:
-      - address: "10.0.1.10"
-        port: 80
-    health_check:
-      type: http
-      interval: 30s
-      path: /health
-
-  - name: eu-west-1
-    countries: ["GB", "DE", "FR", "ES", "IT", "NL", "BE"]
-    continents: ["EU"]
-    servers:
-      - address: "10.0.2.10"
-        port: 80
-    health_check:
-      type: http
-      interval: 30s
-      path: /health
-
-  - name: ap-southeast-1
-    continents: ["AS", "OC"]
-    servers:
-      - address: "10.0.3.10"
-        port: 80
-    health_check:
-      type: http
-      interval: 30s
-      path: /health
-
-domains:
-  - name: global.example.com
-    routing_algorithm: geolocation
-    regions: [us-east-1, eu-west-1, ap-southeast-1]
-```
-
-**Technical Notes**:
-
-- GeoLite2-Country is free with MaxMind registration
-- Database updates monthly; document update process
-- Cache database in memory for performance
-- In cluster mode, all nodes need the database file
-- Consider EDNS Client Subnet for future enhancement (not this sprint)
-
-**Definition of Done**:
-
-- Geolocation routing correctly routes based on client IP
-- Unknown/private IPs fall back to default region
-- Database loading and error handling robust
-- 85%+ test coverage
-
----
-
-### Story 2: Latency-Based Routing Algorithm
-
-**Priority**: High  
-**Estimate**: 5 story points
-
-**Description**:  
-As an operator, I need to route traffic to the server with the lowest measured latency so that users get optimal performance.
-
-**Acceptance Criteria**:
-
-- [ ] Latency router uses health check latency data
-- [ ] Exponential moving average smoothing to prevent flapping
-- [ ] Configurable smoothing factor
-- [ ] Fallback to round-robin when latency data unavailable
-- [ ] Maximum latency threshold (exclude slow servers)
-- [ ] Works in both standalone and cluster modes
-- [ ] Unit tests for latency-based selection
-- [ ] Documentation with use cases
-
-**Tasks**:
-
-- Expose latency data from health manager via interface
-- Implement `LatencyRouter` in `pkg/routing/latency.go`
-- Add exponential moving average smoothing
-- Add `routing_algorithm: latency` support in factory
-- Handle edge cases (no data, all servers slow)
+- Refactor `pkg/agent/` to support multi-backend
+- Create `pkg/agent/identity.go` for TOFU cert generation
+- Create `pkg/agent/heartbeat.go` for keepalive
+- Update gossip message format for multi-backend
+- Update configuration schema for new agent format
+- Implement graceful deregistration on shutdown
 - Write unit tests
-- Update configuration documentation
-- Add example configuration
+- Update agent documentation
 
-**Configuration Example**:
-
-```yaml
-domains:
-  - name: perf-critical.example.com
-    routing_algorithm: latency
-    regions: [us-east-1, us-west-2, eu-west-1]
-    latency_config:
-      smoothing_factor: 0.3    # EMA alpha (0-1), higher = more responsive
-      max_latency_ms: 500      # Exclude servers above this threshold
-      min_samples: 3           # Require N samples before using latency data
-```
-
-**Algorithm**:
-
-```
-1. Get latency for all healthy servers (from health checks)
-2. Apply exponential moving average: EMA = α * current + (1-α) * previous
-3. Filter out servers exceeding max_latency_ms
-4. Select server with lowest smoothed latency
-5. If insufficient data, fall back to round-robin
-```
-
-**Cluster Mode Considerations**:
-
-- Each node measures latency from its own perspective
-- Gossip propagates latency data across cluster
-- Leader uses aggregated latency (average or minimum from all nodes)
-
-**Definition of Done**:
-
-- Latency routing selects lowest-latency healthy server
-- Smoothing prevents excessive flapping
-- Graceful fallback when data unavailable
-- 85%+ test coverage
-
----
-
-### Story 3: Grafana Dashboard Templates
-
-**Priority**: High  
-**Estimate**: 5 story points
-
-**Description**:  
-As an operator, I need pre-built Grafana dashboards so that I can quickly visualize OpenGSLB health and performance.
-
-**Acceptance Criteria**:
-
-- [ ] Overview dashboard (query rate, error rate, latency, healthy servers)
-- [ ] Health check dashboard (per-region, per-server status)
-- [ ] Routing decisions dashboard (algorithm distribution, failover events)
-- [ ] Cluster dashboard (leader status, Raft health, gossip metrics)
-- [ ] Dashboards exported as JSON for easy import
-- [ ] Dashboard variables for filtering (domain, region, server)
-- [ ] Documentation with screenshots
-- [ ] Provisioning configuration example
-
-**Tasks**:
-
-- Create overview dashboard in Grafana
-- Create health check detail dashboard
-- Create routing analysis dashboard
-- Create cluster status dashboard
-- Export dashboards as JSON to `grafana/dashboards/`
-- Add provisioning configuration example
-- Document dashboard installation
-- Add screenshots to documentation
-- Test dashboards with live metrics
-
-**Dashboard Panels - Overview**:
-
-| Panel | Type | Metrics |
-|-------|------|---------|
-| DNS Queries/sec | Graph | `rate(opengslb_dns_queries_total[5m])` |
-| Query Latency | Heatmap | `opengslb_dns_query_duration_seconds` |
-| Error Rate | Gauge | `rate(opengslb_dns_queries_total{status="error"}[5m])` |
-| Healthy Servers | Stat | `opengslb_health_servers_healthy` |
-| Config Reloads | Annotation | `opengslb_config_reload_total` |
-| Top Domains | Table | `topk(10, sum by (domain) (rate(opengslb_dns_queries_total[5m])))` |
-
-**Dashboard Panels - Health**:
-
-| Panel | Type | Metrics |
-|-------|------|---------|
-| Server Health Map | Status map | `opengslb_health_check_up` |
-| Health Check Duration | Graph | `opengslb_health_check_duration_seconds` |
-| Consecutive Failures | Heatmap | `opengslb_health_consecutive_failures` |
-| State Transitions | Timeline | Based on health change events |
-
-**Dashboard Panels - Cluster**:
-
-| Panel | Type | Metrics |
-|-------|------|---------|
-| Leader Status | Stat | `opengslb_cluster_is_leader` |
-| Cluster Members | Table | `opengslb_cluster_members` |
-| Raft Term | Stat | `opengslb_raft_term` |
-| Gossip Members | Stat | `opengslb_gossip_members` |
-| Predictive Signals | Graph | `opengslb_predictive_signals_total` |
-
-**File Structure**:
-
-```
-grafana/
-├── dashboards/
-│   ├── opengslb-overview.json
-│   ├── opengslb-health.json
-│   ├── opengslb-routing.json
-│   └── opengslb-cluster.json
-├── provisioning/
-│   └── dashboards.yaml
-├── alerts/
-│   └── opengslb-alerts.yaml
-└── README.md
-```
-
-**Definition of Done**:
-
-- Four dashboards importable into Grafana 9.x+
-- Dashboards work with default Prometheus metric names
-- Documentation with installation steps and screenshots
-- Alert rules for critical conditions
-
----
-
-### Story 4: CLI Management Tool
-
-**Priority**: High  
-**Estimate**: 5 story points
-
-**Description**:  
-As an operator, I need a CLI tool to query OpenGSLB status and perform management tasks so that I can debug issues and manage the system without parsing JSON manually.
-
-**Acceptance Criteria**:
-
-- [ ] `opengslb-cli status` shows overall health
-- [ ] `opengslb-cli servers` lists servers with health status
-- [ ] `opengslb-cli domains` lists configured domains
-- [ ] `opengslb-cli cluster` shows cluster status (cluster mode)
-- [ ] `opengslb-cli config validate` validates configuration file
-- [ ] Human-readable and JSON output formats (`--json` flag)
-- [ ] Configurable API endpoint (`--api` flag)
-- [ ] Shell completion support (bash, zsh, fish)
-- [ ] Documentation for CLI usage
-
-**Tasks**:
-
-- Create `cmd/opengslb-cli/` directory structure
-- Add `spf13/cobra` dependency for CLI framework
-- Implement `status` command
-- Implement `servers` command
-- Implement `domains` command
-- Implement `cluster` command
-- Implement `config validate` command
-- Add `--json` flag for machine-readable output
-- Add `--api` flag for API endpoint configuration
-- Generate shell completion scripts
-- Write usage documentation
-- Add to Makefile build targets
-- Add to release artifacts
-
-**Command Structure**:
-
-```
-opengslb-cli
-├── status          # Overall system status
-├── servers         # List servers with health
-│   └── --region    # Filter by region
-├── domains         # List configured domains
-│   └── --verbose   # Show detailed routing info
-├── cluster         # Cluster status (cluster mode only)
-│   ├── members     # List cluster members
-│   └── leader      # Show current leader
-├── config
-│   └── validate    # Validate configuration file
-└── completion      # Generate shell completions
-    ├── bash
-    ├── zsh
-    └── fish
-```
-
-**Usage Examples**:
-
-```bash
-# Overall status
-$ opengslb-cli status
-OpenGSLB Status: Healthy
-  Mode:      cluster
-  Role:      leader
-  Domains:   5 configured
-  Servers:   12 total, 11 healthy
-  Uptime:    3d 4h 12m
-
-# List servers
-$ opengslb-cli servers
-REGION       SERVER          STATUS    LATENCY  FAILURES
-us-east-1    10.0.1.10:80    healthy   45ms     0
-us-east-1    10.0.1.11:80    healthy   52ms     0
-us-west-2    10.0.2.10:80    unhealthy -        3
-eu-west-1    10.0.3.10:80    healthy   120ms    0
-
-# List servers (JSON output)
-$ opengslb-cli servers --json
-{"servers":[{"address":"10.0.1.10:80","region":"us-east-1","healthy":true,...}]}
-
-# Cluster status
-$ opengslb-cli cluster
-Cluster Status: Healthy
-  Mode:       cluster
-  This Node:  node-1 (leader)
-  Members:    3
-  Raft Term:  42
-
-  NODE     ADDRESS           STATE     LAST CONTACT
-  node-1   192.168.1.10:7000 leader    -
-  node-2   192.168.1.11:7000 follower  125ms
-  node-3   192.168.1.12:7000 follower  130ms
-
-# Validate config
-$ opengslb-cli config validate --config /etc/opengslb/config.yaml
-Configuration valid.
-
-# With errors
-$ opengslb-cli config validate --config /etc/opengslb/config.yaml
-Configuration invalid:
-  - regions[0].servers[0].address: invalid IP address
-  - domains[2].routing_algorithm: unknown algorithm "random"
-```
-
-**Definition of Done**:
-
-- CLI tool builds as separate binary
-- All commands functional
-- JSON output parseable by jq
-- Documentation complete
-- Added to release artifacts
-
----
-
-### Story 5: Configuration File Includes
-
-**Priority**: Medium  
-**Estimate**: 5 story points
-
-**Description**:  
-As an operator with many domains, I need to split configuration across multiple files so that different teams can manage their own domains independently.
-
-**Acceptance Criteria**:
-
-- [ ] `includes` directive in main configuration
-- [ ] Glob pattern support (`regions/*.yaml`, `domains/**/*.yaml`)
-- [ ] Included files merged into main config
-- [ ] Validation of merged configuration
-- [ ] Same permission checks on included files
-- [ ] Circular include detection
-- [ ] Clear error messages with file:line context
-- [ ] Hot-reload works with includes (re-reads all files)
-- [ ] Unit tests for include functionality
-- [ ] Documentation with examples
-
-**Tasks**:
-
-- Add `Includes []string` to config types
-- Implement glob expansion in config loader
-- Implement file merging logic
-- Add circular include detection
-- Enhance error messages with source file context
-- Update validation to work on merged config
-- Ensure hot-reload re-reads all included files
-- Write comprehensive unit tests
-- Update configuration documentation
-- Add example multi-file configuration
-
-**Configuration Example**:
+**Configuration Schema**:
 
 ```yaml
-# /etc/opengslb/config.yaml (main)
-dns:
-  listen_address: ":53"
-  default_ttl: 60
+mode: agent
+
+identity:
+  service_token: "pre-shared-secret-token"
+  region: us-east
+  # cert_path: auto-generated if not specified
+
+backends:
+  - service: myapp
+    address: 10.0.2.100
+    port: 8080
+    weight: 100
+    health_check:
+      type: http
+      path: /health
+      interval: 5s
+      timeout: 2s
+      failure_threshold: 3
+      success_threshold: 2
+      
+  - service: otherapp
+    address: 10.0.2.100
+    port: 9090
+    weight: 50
+    health_check:
+      type: tcp
+      interval: 10s
+      timeout: 3s
+
+predictive:
+  enabled: true
+  cpu_threshold: 85
+  memory_threshold: 90
+  error_rate_threshold: 5
+  check_interval: 10s
+
+gossip:
+  encryption_key: "base64-encoded-32-byte-key"  # REQUIRED
+  overwatch_nodes:
+    - overwatch-1.internal:7946
+    - overwatch-2.internal:7946
+
+heartbeat:
+  interval: 10s
+  missed_threshold: 3  # Deregister after 3 missed
 
 logging:
   level: info
@@ -459,296 +194,746 @@ logging:
 
 metrics:
   enabled: true
-  address: ":9090"
+  address: ":9100"
+```
 
-api:
+**Gossip Message Format**:
+
+```go
+type AgentHealthMessage struct {
+    AgentID     string            `json:"agent_id"`
+    Region      string            `json:"region"`
+    Timestamp   time.Time         `json:"timestamp"`
+    Backends    []BackendHealth   `json:"backends"`
+    Predictive  *PredictiveState  `json:"predictive,omitempty"`
+    Heartbeat   bool              `json:"heartbeat"`
+}
+
+type BackendHealth struct {
+    Service         string        `json:"service"`
+    Address         string        `json:"address"`
+    Port            int           `json:"port"`
+    Weight          int           `json:"weight"`
+    Healthy         bool          `json:"healthy"`
+    LastCheck       time.Time     `json:"last_check"`
+    ConsecFailures  int           `json:"consec_failures"`
+    Latency         time.Duration `json:"latency_ns"`
+}
+```
+
+**Definition of Done**:
+- Multi-backend registration works
+- Heartbeat mechanism functional
+- Service token authentication working
+- 85%+ test coverage on agent package
+
+---
+
+### Story 3: Implement Overwatch Mode
+
+**Priority**: Critical  
+**Estimate**: 8 story points
+
+**Description**:  
+Create the Overwatch mode that serves authoritative DNS, receives agent gossip, performs external validation, and operates independently.
+
+**Acceptance Criteria**:
+
+- [ ] `--mode=overwatch` starts DNS server on configured address
+- [ ] Receives and processes agent gossip messages
+- [ ] Maintains backend registry from agent registrations
+- [ ] Performs external health validation (configurable interval)
+- [ ] Overwatch validation ALWAYS wins over agent claims
+- [ ] Independent operation (no Overwatch-to-Overwatch coordination for health)
+- [ ] Serves all configured zones authoritatively
+- [ ] KV store for state persistence (bbolt)
+- [ ] Health status API with current backend states
+- [ ] Metrics endpoint with Overwatch-specific metrics
+- [ ] Unit tests for Overwatch functionality
+
+**Tasks**:
+
+- Create `pkg/overwatch/` package
+- Implement `pkg/overwatch/server.go` (main orchestration)
+- Implement `pkg/overwatch/registry.go` (backend registration)
+- Implement `pkg/overwatch/validator.go` (external health checks)
+- Implement `pkg/overwatch/gossip_handler.go` (process agent messages)
+- Wire DNS server to Overwatch registry
+- Implement health authority hierarchy
+- Update main.go for Overwatch init path
+- Write unit tests
+- Write integration tests
+
+**Package Structure**:
+
+```
+pkg/overwatch/
+├── server.go          # Main Overwatch orchestration
+├── registry.go        # Backend registration and state
+├── validator.go       # External health validation
+├── gossip_handler.go  # Process incoming gossip
+├── authority.go       # Health authority hierarchy
+└── overwatch_test.go  # Unit tests
+```
+
+**Health Authority Implementation**:
+
+```go
+type HealthAuthority int
+
+const (
+    AuthorityAgent HealthAuthority = iota + 1  // Lowest
+    AuthorityOverwatch                          // Overwatch external check
+    AuthorityExternalTool                       // CloudWatch, etc.
+    AuthorityHuman                              // Highest
+)
+
+type BackendState struct {
+    Service          string
+    Address          string
+    Port             int
+    Weight           int
+    
+    // Health from different sources
+    AgentHealthy     bool
+    AgentLastSeen    time.Time
+    
+    OverwatchHealthy bool
+    OverwatchLastCheck time.Time
+    
+    Override         *HealthOverride  // API override if set
+    
+    // Computed effective health
+    EffectiveHealthy bool
+    Authority        HealthAuthority
+}
+
+func (b *BackendState) ComputeEffectiveHealth() {
+    // Override wins if set
+    if b.Override != nil {
+        b.EffectiveHealthy = b.Override.Healthy
+        b.Authority = b.Override.Authority
+        return
+    }
+    
+    // Overwatch validation always wins over agent
+    b.EffectiveHealthy = b.OverwatchHealthy
+    b.Authority = AuthorityOverwatch
+}
+```
+
+**Definition of Done**:
+- Overwatch serves DNS from agent-registered backends
+- External validation overrides agent claims
+- Independent operation verified
+- 85%+ test coverage
+
+---
+
+### Story 4: Mandatory Gossip Security
+
+**Priority**: Critical  
+**Estimate**: 3 story points
+
+**Description**:  
+Enforce mandatory encryption and authentication for all gossip communication with no opt-out.
+
+**Acceptance Criteria**:
+
+- [ ] Gossip encryption key REQUIRED in configuration
+- [ ] Startup fails with clear error if key missing
+- [ ] AES-256 encryption via memberlist
+- [ ] Key must be exactly 32 bytes (base64 encoded in config)
+- [ ] Key validation on startup
+- [ ] Documentation for key generation
+- [ ] No `encryption_enabled: false` option exists
+
+**Tasks**:
+
+- Update gossip initialization to require key
+- Add key validation (length, format)
+- Update configuration validation
+- Remove any encryption toggle options
+- Add key generation documentation
+- Write unit tests for key validation
+- Update all example configurations
+
+**Key Generation Documentation**:
+
+```bash
+# Generate a secure 32-byte key
+openssl rand -base64 32
+
+# Or using Go
+go run -e 'import "crypto/rand"; import "encoding/base64"; b := make([]byte, 32); rand.Read(b); println(base64.StdEncoding.EncodeToString(b))'
+```
+
+**Error Messages**:
+
+```
+ERROR: gossip.encryption_key is required. OpenGSLB requires encrypted gossip communication.
+       Generate a key with: openssl rand -base64 32
+
+ERROR: gossip.encryption_key must be exactly 32 bytes (got 16). 
+       Ensure you're using a 256-bit key.
+```
+
+**Definition of Done**:
+- Cannot start without encryption key
+- Clear error messages guide configuration
+- All tests use encrypted gossip
+
+---
+
+### Story 5: Agent Identity and TOFU
+
+**Priority**: High  
+**Estimate**: 5 story points
+
+**Description**:  
+Implement agent identity using service tokens and Trust-On-First-Use (TOFU) certificate pinning.
+
+**Acceptance Criteria**:
+
+- [ ] Agent generates self-signed certificate on first start
+- [ ] Certificate stored locally (configurable path)
+- [ ] Service token sent with first connection
+- [ ] Overwatch validates token, pins certificate
+- [ ] Subsequent connections authenticated by pinned cert
+- [ ] Pinned certs stored in Overwatch KV store
+- [ ] Certificate rotation mechanism (manual initially)
+- [ ] Revocation via API (delete pinned cert)
+- [ ] Unit tests for identity flow
+
+**Tasks**:
+
+- Implement `pkg/agent/identity.go`
+- Implement `pkg/overwatch/agent_auth.go`
+- Add certificate generation using crypto/x509
+- Add token validation in Overwatch gossip handler
+- Store pinned certs in bbolt
+- Add cert revocation API endpoint
+- Write unit tests
+- Document identity flow
+
+**Identity Flow**:
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         AGENT IDENTITY FLOW                              │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                          │
+│   FIRST CONNECTION:                                                     │
+│                                                                          │
+│   Agent                                     Overwatch                   │
+│     │                                           │                       │
+│     │  1. Generate self-signed cert            │                       │
+│     │  2. Gossip message with:                 │                       │
+│     │     - service_token                      │                       │
+│     │     - certificate                        │                       │
+│     │     - backends[]                         │                       │
+│     │─────────────────────────────────────────►│                       │
+│     │                                           │  3. Validate token    │
+│     │                                           │  4. Pin certificate   │
+│     │                                           │  5. Store in KV       │
+│     │                                           │  6. Register backends │
+│     │                                           │                       │
+│   SUBSEQUENT CONNECTIONS:                                               │
+│                                                                          │
+│   Agent                                     Overwatch                   │
+│     │                                           │                       │
+│     │  Gossip message with:                    │                       │
+│     │     - certificate (same)                 │                       │
+│     │     - backends[]                         │                       │
+│     │─────────────────────────────────────────►│                       │
+│     │                                           │  Verify cert matches  │
+│     │                                           │  pinned cert          │
+│     │                                           │  (no token needed)    │
+│                                                                          │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+**Certificate Storage**:
+
+```go
+// Agent side - stored on filesystem
+~/.opengslb/agent.crt
+~/.opengslb/agent.key
+
+// Overwatch side - stored in KV
+key: "pinned_certs/{agent_id}"
+value: PEM-encoded certificate + metadata
+```
+
+**Definition of Done**:
+- TOFU flow working end-to-end
+- Certificates generated and stored
+- Token validation functional
+- Revocation API working
+
+---
+
+### Story 6: External Override API
+
+**Priority**: High  
+**Estimate**: 3 story points
+
+**Description**:  
+Implement API endpoints for external tools to override health state.
+
+**Acceptance Criteria**:
+
+- [ ] `PUT /api/v1/overrides/{service}/{address}` sets override
+- [ ] `DELETE /api/v1/overrides/{service}/{address}` clears override
+- [ ] `GET /api/v1/overrides` lists all active overrides
+- [ ] Override includes: healthy (bool), reason (string), source (string)
+- [ ] Overrides persist in KV store
+- [ ] Overrides cleared on Overwatch restart (intentional)
+- [ ] IP allowlist for API access
+- [ ] Audit logging for override changes
+- [ ] Unit tests for API endpoints
+
+**Tasks**:
+
+- Add override endpoints to `pkg/api/`
+- Implement override storage in KV
+- Wire overrides into health authority hierarchy
+- Add audit logging
+- Update API documentation
+- Write unit tests
+
+**API Specification**:
+
+```yaml
+# Set override
+PUT /api/v1/overrides/{service}/{address}
+Content-Type: application/json
+
+{
+  "healthy": false,
+  "reason": "High latency detected by CloudWatch",
+  "source": "cloudwatch-alarm-xyz"
+}
+
+Response: 200 OK
+{
+  "service": "myapp",
+  "address": "10.0.1.10:8080",
+  "healthy": false,
+  "reason": "High latency detected by CloudWatch",
+  "source": "cloudwatch-alarm-xyz",
+  "created_at": "2025-12-10T10:30:00Z",
+  "authority": "external_tool"
+}
+
+# Clear override
+DELETE /api/v1/overrides/{service}/{address}
+Response: 204 No Content
+
+# List overrides
+GET /api/v1/overrides
+Response: 200 OK
+{
+  "overrides": [
+    {
+      "service": "myapp",
+      "address": "10.0.1.10:8080",
+      "healthy": false,
+      "reason": "High latency detected by CloudWatch",
+      "source": "cloudwatch-alarm-xyz",
+      "created_at": "2025-12-10T10:30:00Z"
+    }
+  ]
+}
+```
+
+**Definition of Done**:
+- Override API functional
+- Overrides affect DNS responses
+- Audit logging working
+- 85%+ test coverage
+
+---
+
+### Story 7: DNSSEC Foundation
+
+**Priority**: High  
+**Estimate**: 5 story points
+
+**Description**:  
+Implement DNSSEC signing with secure defaults (enabled by default, explicit opt-out).
+
+**Acceptance Criteria**:
+
+- [ ] DNSSEC enabled by default
+- [ ] Disabling requires explicit security acknowledgment
+- [ ] NSEC3 for authenticated denial (prevents zone enumeration)
+- [ ] Key generation on first start
+- [ ] DS record exposed via API
+- [ ] Key stored in KV store
+- [ ] Signing performance acceptable (<10ms overhead)
+- [ ] Unit tests for DNSSEC signing
+
+**Tasks**:
+
+- Add DNSSEC signing to DNS server
+- Implement key generation
+- Implement NSEC3 record generation
+- Add DS record API endpoint
+- Add configuration for opt-out with acknowledgment
+- Write unit tests
+- Document DS record publication process
+
+**Configuration**:
+
+```yaml
+# Default (DNSSEC enabled)
+dnssec:
   enabled: true
-  address: ":8080"
+  algorithm: ECDSAP256SHA256  # Default
+  nsec3:
+    iterations: 10
+    salt_length: 8
 
-# Include additional configuration files
-includes:
-  - regions/*.yaml
-  - domains/**/*.yaml
+# Explicit opt-out (requires acknowledgment)
+dnssec:
+  enabled: false
+  security_acknowledgment: "I understand that disabling DNSSEC removes cryptographic authentication of DNS responses and allows DNS spoofing attacks against my zones"
 ```
+
+**DS Record API**:
 
 ```yaml
-# /etc/opengslb/regions/us-east.yaml
-regions:
-  - name: us-east-1
-    countries: ["US", "CA"]
-    servers:
-      - address: "10.0.1.10"
-        port: 80
-      - address: "10.0.1.11"
-        port: 80
-    health_check:
-      type: http
-      interval: 30s
-      path: /health
+GET /api/v1/dnssec/ds
+
+Response: 200 OK
+{
+  "zone": "gslb.example.com",
+  "ds_records": [
+    {
+      "key_tag": 12345,
+      "algorithm": 13,
+      "digest_type": 2,
+      "digest": "abc123...",
+      "ds_record": "gslb.example.com. IN DS 12345 13 2 abc123..."
+    }
+  ],
+  "created_at": "2025-12-10T10:00:00Z",
+  "next_rotation": "2026-03-10T10:00:00Z"
+}
 ```
 
-```yaml
-# /etc/opengslb/domains/team-a/app.yaml
-domains:
-  - name: app.example.com
-    routing_algorithm: weighted
-    regions: [us-east-1, us-west-2]
-    ttl: 30
-```
-
-**Merge Semantics**:
-
-- `regions` arrays are concatenated
-- `domains` arrays are concatenated
-- Top-level scalars (dns, logging, metrics, api, cluster, geolocation) use main file only
-- Duplicate region/domain names cause validation error
-- Include order determines merge order (first file wins for duplicates)
+**Note**: Key sync between Overwatches (Story 8) enables consistent DNSSEC across nodes.
 
 **Definition of Done**:
-
-- Multi-file configuration works correctly
-- Hot-reload handles all included files
-- Error messages show source file and line
-- Circular includes detected and reported
-- 90%+ test coverage on include logic
+- DNSSEC signing functional
+- Opt-out requires acknowledgment
+- DS record API working
+- Performance acceptable
 
 ---
 
-### Story 6: Operational Runbooks
+### Story 8: DNSSEC Key Sync
 
 **Priority**: Medium  
 **Estimate**: 3 story points
 
 **Description**:  
-As an operator, I need runbooks documenting common operational procedures so that I can deploy and maintain OpenGSLB in production.
+Implement minimal Overwatch-to-Overwatch communication for DNSSEC key synchronization.
 
 **Acceptance Criteria**:
 
-- [ ] Standalone deployment runbook
-- [ ] Cluster deployment runbook (3-node, 5-node)
-- [ ] Upgrade/rollback procedures
-- [ ] Backup and restore procedures
-- [ ] Incident response playbook
-- [ ] Capacity planning guidelines
-- [ ] GeoIP database update procedure
-- [ ] All procedures tested
+- [ ] Overwatches poll peers for DNSSEC keys
+- [ ] Configurable poll interval (default: 1 hour)
+- [ ] Newest key wins (by timestamp)
+- [ ] Key sync is ONLY inter-Overwatch communication
+- [ ] Failed sync doesn't prevent DNS serving
+- [ ] Sync status visible in metrics/API
+- [ ] Unit tests for key sync
 
 **Tasks**:
 
-- Create `docs/operations/` directory structure
-- Write standalone deployment runbook
-- Write cluster deployment runbook
-- Write upgrade procedures
-- Write incident response playbook
-- Write capacity planning guide
-- Write GeoIP database maintenance guide
-- Review and test all procedures
-- Add runbook links to main documentation
+- Add `GET /api/v1/dnssec/keys` endpoint (internal)
+- Implement key polling in Overwatch
+- Implement key comparison and update logic
+- Add sync status metrics
+- Add peer configuration
+- Write unit tests
 
-**Document Structure**:
+**Configuration**:
 
-```
-docs/operations/
-├── deployment-standalone.md   # Single-node deployment
-├── deployment-cluster.md      # Multi-node cluster deployment
-├── upgrades.md                # Version upgrades and rollbacks
-├── backup-restore.md          # Configuration backup/restore
-├── incident-response.md       # Troubleshooting playbook
-├── capacity-planning.md       # Sizing and scaling guidance
-├── geoip-maintenance.md       # GeoIP database updates
-└── monitoring-setup.md        # Prometheus/Grafana setup
+```yaml
+dnssec:
+  enabled: true
+  key_sync:
+    peers:
+      - "https://overwatch-2.internal:9090"
+      - "https://overwatch-3.internal:9090"
+    poll_interval: "1h"
+    timeout: "30s"
 ```
 
-**Incident Response Topics**:
+**Key Sync Logic**:
 
-| Scenario | Symptoms | Investigation | Resolution |
-|----------|----------|---------------|------------|
-| All servers unhealthy | SERVFAIL responses | Check health logs, verify backends | Fix backends or adjust thresholds |
-| High query latency | Slow DNS responses | Check metrics, CPU usage | Scale or optimize |
-| Leader election loop | Frequent leader changes | Check network, Raft logs | Fix network issues |
-| Split brain | Inconsistent responses | Check cluster connectivity | Restore quorum |
-| Config reload failure | Old config still active | Check logs for validation errors | Fix config, retry |
-| GeoIP lookup failures | Wrong region routing | Check database file, logs | Update/fix database |
+```go
+func (o *Overwatch) syncDNSSECKeys() {
+    for _, peer := range o.config.DNSSEC.KeySync.Peers {
+        keys, err := o.fetchKeysFromPeer(peer)
+        if err != nil {
+            o.metrics.KeySyncFailures.Inc()
+            continue
+        }
+        
+        for _, key := range keys {
+            local := o.getLocalKey(key.Zone)
+            if local == nil || key.CreatedAt.After(local.CreatedAt) {
+                o.storeKey(key)
+                o.metrics.KeysImported.Inc()
+            }
+        }
+    }
+}
+```
 
 **Definition of Done**:
-
-- All runbooks complete and reviewed
-- Procedures tested on fresh environment
-- Links added to main documentation
+- Key sync working between Overwatches
+- Newest key propagates to all nodes
+- Failure doesn't break DNS serving
 
 ---
 
-### Story 7: Enhanced Cluster Metrics
+### Story 9: Heartbeat and Stale Backend Detection
 
 **Priority**: Medium  
 **Estimate**: 3 story points
 
 **Description**:  
-As an operator, I need comprehensive cluster metrics so that I can monitor the health of the distributed system.
+Implement heartbeat mechanism for agents and stale backend detection in Overwatch.
 
 **Acceptance Criteria**:
 
-- [ ] Raft metrics (term, commit index, last contact)
-- [ ] Gossip metrics (members, messages sent/received)
-- [ ] Predictive health metrics (bleed/clear signals)
-- [ ] Leader election metrics (elections, transitions)
-- [ ] KV store metrics (operations, latency)
-- [ ] All metrics documented
+- [ ] Agents send explicit heartbeat at configurable interval
+- [ ] Heartbeat message is lightweight (no full backend state unless changed)
+- [ ] Overwatch tracks last heartbeat per agent
+- [ ] Backends marked stale after N missed heartbeats
+- [ ] Stale backends removed from DNS rotation
+- [ ] Overwatch external check can recover stale backend if actually healthy
+- [ ] Metrics for heartbeat status
+- [ ] Unit tests for heartbeat logic
 
 **Tasks**:
 
-- Add Raft metrics to `pkg/metrics/`
-- Add gossip metrics
-- Add predictive health metrics
-- Add KV store metrics
-- Update metrics documentation
-- Add to Grafana cluster dashboard
+- Add heartbeat message type to gossip
+- Implement heartbeat sender in agent
+- Implement heartbeat tracker in Overwatch
+- Implement stale detection logic
+- Add recovery path via external validation
+- Add metrics
+- Write unit tests
 
-**New Metrics**:
+**Heartbeat Logic**:
 
-```
-# Raft metrics
-opengslb_raft_state{node_id}                    # 0=follower, 1=candidate, 2=leader
-opengslb_raft_term{node_id}                     # Current Raft term
-opengslb_raft_commit_index{node_id}             # Commit index
-opengslb_raft_applied_index{node_id}            # Applied index
-opengslb_raft_last_contact_seconds{node_id}     # Time since last leader contact
-opengslb_raft_elections_total{node_id}          # Total elections participated in
+```go
+// Agent side
+func (a *Agent) heartbeatLoop() {
+    ticker := time.NewTicker(a.config.Heartbeat.Interval)
+    for {
+        select {
+        case <-ticker.C:
+            a.sendHeartbeat()
+        case <-a.ctx.Done():
+            a.sendDeregister()
+            return
+        }
+    }
+}
 
-# Gossip metrics
-opengslb_gossip_members{node_id}                # Number of gossip members
-opengslb_gossip_health_updates_total{node_id}   # Health updates sent/received
-opengslb_gossip_predictive_signals_total{node_id,signal_type}  # bleed/clear signals
-
-# KV store metrics
-opengslb_kv_operations_total{operation}         # get/set/delete operations
-opengslb_kv_operation_duration_seconds{operation}  # Operation latency
+// Overwatch side
+func (o *Overwatch) checkStaleAgents() {
+    threshold := o.config.Stale.Threshold // e.g., 30s
+    
+    for agentID, agent := range o.agents {
+        if time.Since(agent.LastHeartbeat) > threshold {
+            // Mark all backends from this agent as stale
+            for _, backend := range agent.Backends {
+                backend.Stale = true
+                // Trigger external validation
+                o.validator.QueueCheck(backend)
+            }
+        }
+    }
+}
 ```
 
 **Definition of Done**:
-
-- All cluster metrics exposed
-- Metrics documented in docs/metrics.md
-- Grafana dashboard updated
+- Heartbeat mechanism working
+- Stale detection functional
+- External validation can recover stale backends
 
 ---
 
-### Story 8: Integration Testing & Documentation Polish
+### Story 10: Integration Testing and Documentation
 
-**Priority**: Medium  
-**Estimate**: 2 story points
+**Priority**: High  
+**Estimate**: 5 story points
 
 **Description**:  
-As a developer, I need comprehensive integration tests for Sprint 5 features and polished documentation for release.
+Comprehensive integration tests and documentation updates for the new architecture.
 
 **Acceptance Criteria**:
 
-- [ ] Integration test for geolocation routing
-- [ ] Integration test for latency-based routing
-- [ ] Integration test for config includes
-- [ ] All documentation reviewed and updated
-- [ ] CHANGELOG updated
-- [ ] README updated with new features
-- [ ] PROGRESS.md updated
+- [ ] Integration test: Agent → Overwatch registration
+- [ ] Integration test: Multi-backend agent
+- [ ] Integration test: Overwatch external validation veto
+- [ ] Integration test: Override API affects DNS
+- [ ] Integration test: Heartbeat and stale detection
+- [ ] Integration test: DNSSEC signing
+- [ ] Integration test: Multiple independent Overwatches
+- [ ] Integration test: Agent failover to different Overwatch
+- [ ] Updated ARCHITECTURE_DECISIONS.md
+- [ ] Updated configuration documentation
+- [ ] New deployment guide for agent-overwatch model
+- [ ] Updated troubleshooting guide
+- [ ] Migration guide from Sprint 4
 
 **Tasks**:
 
-- Write geolocation routing integration test
-- Write latency routing integration test
-- Write config includes integration test
-- Review all documentation for accuracy
-- Update CHANGELOG.md
-- Update README with Sprint 5 features
+- Write integration test suite
+- Update `scripts/manual-integration-test.sh`
+- Update all documentation
+- Create migration guide
+- Update website/roadmap
 - Update PROGRESS.md
-- Verify all example configurations work
+
+**Integration Test Scenarios**:
+
+```go
+func TestAgentRegistration(t *testing.T)
+func TestMultiBackendAgent(t *testing.T)
+func TestOverwatchVeto(t *testing.T)
+func TestOverrideAPI(t *testing.T)
+func TestHeartbeatStaleDetection(t *testing.T)
+func TestDNSSECSigning(t *testing.T)
+func TestMultipleOverwatches(t *testing.T)
+func TestAgentOverwatchFailover(t *testing.T)
+func TestGracefulShutdownDeregistration(t *testing.T)
+```
+
+**Documentation Updates**:
+
+```
+docs/
+├── ARCHITECTURE_DECISIONS.md  # Add ADR-015
+├── configuration.md           # Complete rewrite for new schema
+├── deployment/
+│   ├── agent.md              # NEW: Agent deployment guide
+│   ├── overwatch.md          # NEW: Overwatch deployment guide
+│   └── migration.md          # NEW: Migration from Sprint 4
+├── operations/
+│   ├── troubleshooting.md    # Update for new architecture
+│   └── runbooks.md           # Update operational procedures
+└── security/
+    ├── gossip-security.md    # NEW: Gossip encryption guide
+    └── dnssec.md             # NEW: DNSSEC configuration guide
+```
 
 **Definition of Done**:
-
-- All Sprint 5 features have integration tests
-- Documentation current and accurate
-- Ready for release tagging
+- All integration tests passing
+- Documentation complete and accurate
+- Migration guide tested
 
 ---
 
 ## Sprint Backlog Summary
 
-### Committed (36 story points):
+### Committed (48 story points):
 
 | # | Story | Points | Priority |
 |---|-------|--------|----------|
-| 1 | Geolocation Routing Algorithm | 8 | Critical |
-| 2 | Latency-Based Routing Algorithm | 5 | High |
-| 3 | Grafana Dashboard Templates | 5 | High |
-| 4 | CLI Management Tool | 5 | High |
-| 5 | Configuration File Includes | 5 | Medium |
-| 6 | Operational Runbooks | 3 | Medium |
-| 7 | Enhanced Cluster Metrics | 3 | Medium |
-| 8 | Integration Testing & Documentation | 2 | Medium |
+| 1 | Remove Raft and Cluster Infrastructure | 5 | Critical |
+| 2 | Refactor Agent Mode | 8 | Critical |
+| 3 | Implement Overwatch Mode | 8 | Critical |
+| 4 | Mandatory Gossip Security | 3 | Critical |
+| 5 | Agent Identity and TOFU | 5 | High |
+| 6 | External Override API | 3 | High |
+| 7 | DNSSEC Foundation | 5 | High |
+| 8 | DNSSEC Key Sync | 3 | Medium |
+| 9 | Heartbeat and Stale Detection | 3 | Medium |
+| 10 | Integration Testing and Documentation | 5 | High |
 
-**Total Committed**: 36 story points
+**Total Committed**: 48 story points
+
+This is an aggressive sprint given the architectural changes. Consider extending to 3 weeks or splitting into Sprint 5a/5b if needed.
 
 ---
 
 ## Technical Decisions
 
-### Decision 1: GeoIP Database Selection
+### Decision 1: Gossip Library
 
-**Status**: Recommended  
-**Decision**: MaxMind GeoLite2-Country
+**Status**: Keep memberlist  
+**Rationale**: Already integrated, well-tested, supports encryption natively.
 
-**Rationale**:
-- Industry standard, widely used
-- Excellent Go library (`oschwald/geoip2-golang`)
-- Country-level sufficient for region routing
-- Smaller database (~5MB vs ~70MB for City)
-- Free tier available with registration
+### Decision 2: DNSSEC Library
 
-**Alternatives Considered**:
-- GeoLite2-City: More detailed but larger, unnecessary for region routing
-- IP2Location: Different format, less Go ecosystem support
-- DB-IP: Less commonly used
+**Status**: Needs Research  
+**Options**:
+- miekg/dns (already using, has DNSSEC support)
+- Custom implementation
 
-### Decision 2: CLI Framework
+**Recommendation**: Use miekg/dns DNSSEC features  
+**Decision Date**: Sprint Day 1
 
-**Status**: Recommended  
-**Decision**: spf13/cobra
+### Decision 3: Override Persistence
 
-**Rationale**:
-- Industry standard for Go CLIs
-- Built-in shell completion
-- Excellent subcommand support
-- Used by kubectl, docker, gh, etc.
+**Status**: Accepted  
+**Decision**: Overrides cleared on Overwatch restart  
+**Rationale**: 
+- Prevents stale overrides from accumulating
+- Forces external tools to re-apply on restart
+- Simpler than persistent override management
 
-### Decision 3: Latency Aggregation in Cluster Mode
+### Decision 4: Certificate Storage Location
 
 **Status**: Needs Discussion  
 **Options**:
-- Use leader's latency measurements only
-- Average latency from all nodes
-- Minimum latency from all nodes
-- Weighted average by node proximity
+- `~/.opengslb/` (user home directory)
+- `/etc/opengslb/` (system config)
+- `/var/lib/opengslb/` (state data)
+- Configurable path
 
-**Recommendation**: Average latency from all nodes  
-**Rationale**: Provides balanced view, reduces impact of single node's network issues
+**Recommendation**: `/var/lib/opengslb/` default, configurable  
+**Decision Date**: Sprint Day 1
 
 ---
 
 ## Dependencies
 
+### Dependencies to Remove
+
+```go
+// Remove from go.mod
+- github.com/hashicorp/raft
+- github.com/hashicorp/raft-boltdb
+```
+
+### Dependencies to Keep
+
+```go
+// Keep in go.mod
+github.com/hashicorp/memberlist  // Gossip protocol
+github.com/miekg/dns             // DNS server + DNSSEC
+go.etcd.io/bbolt                 // KV store
+gopkg.in/yaml.v3                 // Configuration
+github.com/prometheus/client_golang  // Metrics
+```
+
 ### New Dependencies
 
 ```go
-// go.mod additions
-require (
-    github.com/oschwald/geoip2-golang v1.9.0  // GeoIP database reader
-    github.com/spf13/cobra v1.8.0              // CLI framework
-)
+// May need for TOFU certificates
+// (likely covered by stdlib crypto/x509)
 ```
-
-### External Dependencies
-
-- MaxMind GeoLite2 database (requires free registration at maxmind.com)
-- Grafana 9.x+ for dashboard import
 
 ---
 
@@ -757,71 +942,107 @@ require (
 ```
 OpenGSLB/
 ├── cmd/
-│   ├── opengslb/
-│   │   └── main.go
-│   └── opengslb-cli/              # NEW
-│       ├── main.go
-│       └── cmd/
-│           ├── root.go
-│           ├── status.go
-│           ├── servers.go
-│           ├── domains.go
-│           ├── cluster.go
-│           ├── config.go
-│           └── completion.go
+│   └── opengslb/
+│       └── main.go              # Updated for agent/overwatch modes
 ├── pkg/
+│   ├── agent/
+│   │   ├── agent.go             # Refactored agent orchestration
+│   │   ├── backend.go           # Multi-backend management
+│   │   ├── identity.go          # NEW: TOFU certificate handling
+│   │   ├── heartbeat.go         # NEW: Heartbeat mechanism
+│   │   ├── predictive.go        # Keep: Predictive health
+│   │   └── agent_test.go
+│   ├── overwatch/               # NEW PACKAGE
+│   │   ├── server.go            # Main Overwatch orchestration
+│   │   ├── registry.go          # Backend registration
+│   │   ├── validator.go         # External health validation
+│   │   ├── gossip_handler.go    # Process agent messages
+│   │   ├── authority.go         # Health authority hierarchy
+│   │   ├── agent_auth.go        # TOFU verification
+│   │   └── overwatch_test.go
+│   ├── api/
+│   │   ├── health.go            # Keep: Health status API
+│   │   ├── overrides.go         # NEW: Override API
+│   │   ├── dnssec.go            # NEW: DNSSEC DS record API
+│   │   └── api_test.go
 │   ├── config/
-│   │   ├── config.go
-│   │   ├── includes.go            # NEW
-│   │   ├── types.go
-│   │   ├── validator.go
-│   │   └── config_test.go
-│   ├── routing/
-│   │   ├── router.go
-│   │   ├── roundrobin.go
-│   │   ├── weighted.go
-│   │   ├── failover.go
-│   │   ├── geo.go                 # NEW
-│   │   ├── latency.go             # NEW
-│   │   ├── factory.go
-│   │   └── routing_test.go
-│   ├── geo/                        # NEW
-│   │   ├── database.go
-│   │   ├── lookup.go
-│   │   └── geo_test.go
-│   └── ...
-├── grafana/                        # NEW
-│   ├── dashboards/
-│   │   ├── opengslb-overview.json
-│   │   ├── opengslb-health.json
-│   │   ├── opengslb-routing.json
-│   │   └── opengslb-cluster.json
-│   ├── provisioning/
-│   │   └── dashboards.yaml
-│   ├── alerts/
-│   │   └── opengslb-alerts.yaml
-│   └── README.md
+│   │   ├── config.go            # Updated for new schema
+│   │   ├── types.go             # Updated types
+│   │   └── validator.go         # Updated validation
+│   ├── dns/
+│   │   ├── server.go            # Keep
+│   │   ├── handler.go           # Simplified (no leader check)
+│   │   ├── dnssec.go            # NEW: DNSSEC signing
+│   │   └── dns_test.go
+│   ├── gossip/
+│   │   ├── gossip.go            # Refactored for mandatory encryption
+│   │   ├── messages.go          # Updated message types
+│   │   └── gossip_test.go
+│   ├── health/                  # Keep: Health check framework
+│   ├── routing/                 # Keep: All routing algorithms
+│   ├── store/                   # Keep: bbolt KV store
+│   ├── logging/                 # Keep
+│   ├── metrics/                 # Keep (update for new metrics)
+│   └── version/                 # Keep
 ├── docs/
-│   ├── operations/                 # NEW/EXPANDED
-│   │   ├── deployment-standalone.md
-│   │   ├── deployment-cluster.md
-│   │   ├── upgrades.md
-│   │   ├── incident-response.md
-│   │   ├── capacity-planning.md
-│   │   └── geoip-maintenance.md
-│   └── ...
-└── config/
-    ├── example.yaml
-    ├── example-geolocation.yaml   # NEW
-    ├── example-latency.yaml       # NEW
-    └── example-multifile/         # NEW
-        ├── config.yaml
-        ├── regions/
-        │   ├── us-east.yaml
-        │   └── eu-west.yaml
-        └── domains/
-            └── app.yaml
+│   ├── ARCHITECTURE_DECISIONS.md  # Updated with ADR-015
+│   ├── configuration.md           # Rewritten
+│   ├── deployment/
+│   │   ├── agent.md              # NEW
+│   │   ├── overwatch.md          # NEW
+│   │   └── migration.md          # NEW
+│   └── security/
+│       ├── gossip-security.md    # NEW
+│       └── dnssec.md             # NEW
+└── test/
+    └── integration/
+        └── integration_test.go   # Rewritten for new architecture
 ```
+
+**Removed Directories**:
+```
+pkg/cluster/    # DELETE (Raft implementation)
+```
+
+---
+
+## Risks & Mitigation
+
+### Risk 1: Sprint Scope Too Large
+
+**Probability**: High  
+**Impact**: High  
+**Mitigation**:
+- Stories 7-8 (DNSSEC) could move to Sprint 6
+- Prioritize core agent-overwatch flow (Stories 1-4)
+- Consider 3-week sprint if needed
+
+### Risk 2: Breaking Changes for Existing Users
+
+**Probability**: High  
+**Impact**: Medium  
+**Mitigation**:
+- Clear migration guide
+- `--mode=standalone` → `--mode=overwatch` documented
+- Example configurations for common patterns
+
+### Risk 3: DNSSEC Complexity
+
+**Probability**: Medium  
+**Impact**: Medium  
+**Mitigation**:
+- Start with basic signing, iterate
+- NSEC3 can be phase 2 if needed
+- Key sync can be simplified initially
+
+### Risk 4: Gossip Security Migration
+
+**Probability**: Low  
+**Impact**: Low  
+**Mitigation**:
+- Clear error messages on startup
+- Key generation documented
+- Example configs include encryption key placeholder
 
 ---
 
@@ -830,70 +1051,30 @@ OpenGSLB/
 ### Week 1
 
 **Days 1-2**:
-- Story 1: Geolocation Routing (start)
-- Decision: Latency aggregation strategy
-- Set up MaxMind account and download database
+- Story 1: Remove Raft and Cluster Infrastructure
+- Decision: Certificate storage location
+- Decision: DNSSEC library
 
 **Days 3-5**:
-- Story 1: Geolocation Routing (complete)
-- Story 2: Latency-Based Routing
-- Story 5: Configuration File Includes (start)
+- Story 2: Refactor Agent Mode
+- Story 4: Mandatory Gossip Security
+- Begin Story 3: Implement Overwatch Mode
 
 ### Week 2
 
 **Days 1-2**:
-- Story 5: Configuration File Includes (complete)
-- Story 3: Grafana Dashboard Templates
-- Story 7: Enhanced Cluster Metrics
+- Story 3: Complete Overwatch Mode
+- Story 5: Agent Identity and TOFU
 
 **Days 3-4**:
-- Story 4: CLI Management Tool
-- Story 6: Operational Runbooks
+- Story 6: External Override API
+- Story 9: Heartbeat and Stale Detection
+- Story 7: DNSSEC Foundation (if time)
 
 **Day 5**:
-- Story 8: Integration Testing & Documentation
+- Story 10: Integration Testing and Documentation
+- Story 8: DNSSEC Key Sync (if time)
 - Sprint review preparation
-- Release preparation
-
----
-
-## Risks & Mitigation
-
-### Risk 1: GeoIP Database Licensing
-
-**Probability**: Low  
-**Impact**: Medium  
-**Mitigation**:
-- Use GeoLite2 free tier
-- Document license requirements clearly
-- Provide instructions for commercial license users
-
-### Risk 2: Latency Measurement Accuracy
-
-**Probability**: Medium  
-**Impact**: Medium  
-**Mitigation**:
-- Use exponential moving average for smoothing
-- Require minimum samples before trusting data
-- Fallback to round-robin when uncertain
-
-### Risk 3: CLI Scope Creep
-
-**Probability**: Medium  
-**Impact**: Low  
-**Mitigation**:
-- Focus on read-only operations first
-- Defer write operations (drain, override) to Sprint 6
-- Keep command set minimal but useful
-
-### Risk 4: Grafana Version Compatibility
-
-**Probability**: Low  
-**Impact**: Low  
-**Mitigation**:
-- Target Grafana 9.x+ (current stable)
-- Test on multiple versions
-- Document minimum version requirements
 
 ---
 
@@ -901,24 +1082,30 @@ OpenGSLB/
 
 ### Sprint Success
 
-- [ ] All 8 stories completed
-- [ ] Geolocation routing functional with GeoIP
-- [ ] Latency-based routing functional
-- [ ] Grafana dashboards importable and working
-- [ ] CLI tool builds and runs
-- [ ] Multi-file configuration works
-- [ ] Runbooks complete and tested
+- [ ] `--mode=agent` fully functional with multi-backend support
+- [ ] `--mode=overwatch` serving DNS from agent registrations
+- [ ] Overwatch external validation working
+- [ ] Gossip encrypted (mandatory)
+- [ ] Agent identity/TOFU working
+- [ ] Override API functional
+- [ ] No Raft code remaining
 
 ### Quality Metrics
 
 - Unit test coverage >85% overall
 - All integration tests passing
 - No critical bugs in main branch
-- Documentation complete for all features
+- Documentation complete for new architecture
+
+### Migration Ready
+
+- [ ] Existing standalone users can migrate
+- [ ] Clear upgrade path documented
+- [ ] Example configurations provided
 
 ---
 
-## Definition of Ready (for stories)
+## Definition of Ready
 
 Stories are ready for development when:
 
@@ -926,52 +1113,54 @@ Stories are ready for development when:
 - [ ] Technical approach discussed
 - [ ] Dependencies identified
 - [ ] No blocking questions
-- [ ] Estimated by team
 
-## Definition of Done (for stories)
+## Definition of Done
 
 Stories are done when:
 
 - [ ] All acceptance criteria met
-- [ ] Code reviewed and approved
-- [ ] Unit tests written and passing (>85% coverage for new code)
+- [ ] Unit tests written and passing (>85% coverage)
 - [ ] Integration tests updated if applicable
 - [ ] Documentation updated
 - [ ] Merged to main branch
 - [ ] CI pipeline passes
 
-## Definition of Done (for sprint)
+## Definition of Done (Sprint)
 
 Sprint is done when:
 
-- [ ] All committed stories meet DoD
-- [ ] Sprint goal achieved
-- [ ] End-to-end testing complete
-- [ ] Docker image builds with new features
-- [ ] Documentation updated
-- [ ] PROGRESS.md reflects current state
+- [ ] All critical/high stories complete
+- [ ] Agent-Overwatch architecture functional
+- [ ] Migration path documented
+- [ ] PROGRESS.md updated
 - [ ] Retrospective completed
 
 ---
 
-## Post-Sprint 5 Preview (Sprint 6: Enterprise)
+## Post-Sprint 5 Preview (Sprint 6)
 
-Based on roadmap, Sprint 6 will likely focus on:
+Based on completion of architecture pivot, Sprint 6 will focus on:
 
-- EDNS Client Subnet (ECS) for accurate geo behind resolvers
-- Dynamic service registration API
-- Rate limiting and DDoS protection
-- Web UI dashboard
-- Operational runbooks expansion
+- Geolocation routing (GeoIP integration)
+- Latency-based routing
+- Grafana dashboards for new metrics
+- CLI management tool
+- Configuration includes
+- DNSSEC completion (if deferred from Sprint 5)
+- Windows support validation
 
 ---
 
 ## References
 
-- [ARCHITECTURE_DECISIONS.md](./docs/ARCHITECTURE_DECISIONS.md) - Technical decisions
-- [CODE_CONVENTIONS.md](./CODE_CONVENTIONS.md) - Coding standards
-- [WORKFLOW_GUIDE.md](./WORKFLOW_GUIDE.md) - Development workflow
-- [PROGRESS.md](./docs/PROGRESS.md) - Current project status
-- [MaxMind GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) - GeoIP database
-- [Grafana Dashboard JSON Model](https://grafana.com/docs/grafana/latest/dashboards/json-model/) - Dashboard format
-- [spf13/cobra](https://github.com
+- [ADR-015: Agent-Overwatch Architecture](./docs/ARCHITECTURE_DECISIONS.md)
+- [Previous Sprint 4 Planning](./Sprint%204%20Planning.md)
+- [hashicorp/memberlist](https://github.com/hashicorp/memberlist)
+- [miekg/dns DNSSEC](https://pkg.go.dev/github.com/miekg/dns#section-readme)
+
+---
+
+**Document Version**: 1.0  
+**Last Updated**: December 2025  
+**Sprint Master**: Logan Ross  
+**Product Owner**: Logan Ross
