@@ -559,122 +559,7 @@ $ opengslb-cli completion bash > /etc/bash_completion.d/opengslb-cli
 
 ---
 
-### Story 4: Grafana Dashboard Templates
-
-**Priority**: High  
-**Estimate**: 5 story points
-
-**Description**:  
-As an operator, I need pre-built Grafana dashboards so that I can quickly visualize OpenGSLB health and performance.
-
-**Acceptance Criteria**:
-
-- [ ] Overview dashboard (query rate, error rate, latency, healthy backends)
-- [ ] Health check dashboard (per-region, per-service status, agent vs overwatch)
-- [ ] Routing decisions dashboard (algorithm distribution, geo routing map)
-- [ ] Agent dashboard (connected agents, heartbeat status, predictive signals)
-- [ ] Dashboards exported as JSON for easy import
-- [ ] Dashboard documentation with screenshots
-- [ ] Variables for filtering by domain/region/service
-- [ ] Alert rule templates
-- [ ] Grafana provisioning configuration example
-- [ ] Works with Grafana 9.x and 10.x
-
-**Tasks**:
-
-- Create overview dashboard in Grafana
-- Create health check detail dashboard
-- Create routing analysis dashboard
-- Create agent monitoring dashboard
-- Export dashboards as JSON to `grafana/dashboards/`
-- Create alert rule templates
-- Add provisioning configuration example
-- Document dashboard installation
-- Add screenshots to documentation
-- Test dashboards with sample data
-
-**Dashboard Panels (Overview)**:
-
-```
-┌─────────────────────────────────────────────────────────────────────────┐
-│                     OpenGSLB Overview Dashboard                          │
-├─────────────────────────────────────────────────────────────────────────┤
-│                                                                          │
-│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐│
-│  │ DNS Queries  │  │  Error Rate  │  │   Healthy    │  │   Agents     ││
-│  │   1.2K/s     │  │    0.1%      │  │   11/12      │  │    5/5       ││
-│  └──────────────┘  └──────────────┘  └──────────────┘  └──────────────┘│
-│                                                                          │
-│  ┌─────────────────────────────────┐  ┌─────────────────────────────────┐│
-│  │     Query Rate Over Time        │  │    Response Latency (p50/p95)   ││
-│  │         [line chart]            │  │         [line chart]            ││
-│  └─────────────────────────────────┘  └─────────────────────────────────┘│
-│                                                                          │
-│  ┌─────────────────────────────────┐  ┌─────────────────────────────────┐│
-│  │   Routing Algorithm Usage       │  │    Backend Health by Region     ││
-│  │         [pie chart]             │  │        [stacked bar]            ││
-│  └─────────────────────────────────┘  └─────────────────────────────────┘│
-│                                                                          │
-│  ┌─────────────────────────────────────────────────────────────────────┐│
-│  │                    Top Queried Domains                               ││
-│  │                        [table]                                       ││
-│  └─────────────────────────────────────────────────────────────────────┘│
-│                                                                          │
-└─────────────────────────────────────────────────────────────────────────┘
-```
-
-**Dashboard Panels (Health)**:
-
-- Server Health Status (status map/grid)
-- Health Authority Distribution (agent vs overwatch vs override)
-- Health Check Duration by Server (heatmap)
-- Consecutive Failures (table)
-- Health State Changes (timeline with annotations)
-- Overwatch Veto Events (log panel)
-
-**Dashboard Panels (Routing)**:
-
-- Routing Decisions by Algorithm (pie chart)
-- Geolocation Routing Map (world map showing query origins)
-- Server Selection Distribution (bar chart)
-- Latency Distribution by Region (histogram)
-- Failover Events (annotations)
-
-**Dashboard Panels (Agents)**:
-
-- Connected Agents (table with status)
-- Agent Heartbeat Status (status grid)
-- Predictive Signals (CPU, memory, error rate gauges)
-- Stale Backend Detection (timeline)
-- Agent Message Rate (line chart)
-
-**File Structure**:
-
-```
-grafana/
-├── dashboards/
-│   ├── opengslb-overview.json
-│   ├── opengslb-health.json
-│   ├── opengslb-routing.json
-│   └── opengslb-agents.json
-├── alerts/
-│   └── opengslb-alerts.yaml
-├── provisioning/
-│   ├── dashboards.yaml
-│   └── datasources.yaml
-└── README.md
-```
-
-**Definition of Done**:
-- Four dashboards importable into Grafana
-- Dashboards work with default metric names
-- Alert templates provided
-- Documentation with screenshots
-- Tested on Grafana 9.x and 10.x
-
----
-
-### Story 5: Configuration File Includes
+### Story 4: Configuration File Includes
 
 **Priority**: High  
 **Estimate**: 5 story points
@@ -804,7 +689,7 @@ ERROR: Configuration include error
 
 ---
 
-### Story 6: Operational Runbooks
+### Story 5: Operational Runbooks
 
 **Priority**: High  
 **Estimate**: 3 story points
@@ -904,7 +789,7 @@ docs/operations/
 
 ---
 
-### Story 7: Enhanced Observability Metrics
+### Story 6: Enhanced Observability Metrics
 
 **Priority**: Medium  
 **Estimate**: 3 story points
@@ -977,7 +862,7 @@ opengslb_dnssec_key_sync_failures_total{peer}
 
 ---
 
-### Story 8: Integration Testing & Documentation Polish
+### Story 7: Integration Testing & Documentation Polish
 
 **Priority**: Medium  
 **Estimate**: 3 story points
@@ -1040,22 +925,21 @@ func TestConfigIncludesCircularDetection(t *testing.T)
 
 ## Sprint Backlog Summary
 
-### Committed (37 story points):
+### Committed (32 story points):
 
 | # | Story | Points | Priority |
 |---|-------|--------|----------|
 | 1 | Geolocation Routing Algorithm | 8 | Critical |
 | 2 | Latency-Based Routing Algorithm | 5 | Critical |
 | 3 | CLI Management Tool | 5 | High |
-| 4 | Grafana Dashboard Templates | 5 | High |
-| 5 | Configuration File Includes | 5 | High |
-| 6 | Operational Runbooks | 3 | High |
-| 7 | Enhanced Observability Metrics | 3 | Medium |
-| 8 | Integration Testing & Documentation | 3 | Medium |
+| 4 | Configuration File Includes | 5 | High |
+| 5 | Operational Runbooks | 3 | High |
+| 6 | Enhanced Observability Metrics | 3 | Medium |
+| 7 | Integration Testing & Documentation | 3 | Medium |
 
-**Total Committed**: 37 story points
+**Total Committed**: 32 story points
 
-This is a more balanced sprint after the intensive Sprint 5 architecture work. The focus is on usability and operational tooling.
+This is a well-scoped sprint focused on routing intelligence and operational tooling. The Overlord web dashboard is deferred to Sprints 7-8 as a dedicated effort.
 
 ---
 
@@ -1198,18 +1082,6 @@ OpenGSLB/
 │   ├── logging/
 │   ├── metrics/                   # Updated
 │   └── version/
-├── grafana/                        # NEW
-│   ├── dashboards/
-│   │   ├── opengslb-overview.json
-│   │   ├── opengslb-health.json
-│   │   ├── opengslb-routing.json
-│   │   └── opengslb-agents.json
-│   ├── alerts/
-│   │   └── opengslb-alerts.yaml
-│   ├── provisioning/
-│   │   ├── dashboards.yaml
-│   │   └── datasources.yaml
-│   └── README.md
 ├── docs/
 │   ├── operations/                 # NEW/EXPANDED
 │   │   ├── deployment/
@@ -1245,21 +1117,20 @@ OpenGSLB/
 **Days 3-5**:
 - Story 1: Geolocation Routing (complete)
 - Story 2: Latency-Based Routing
-- Story 5: Configuration File Includes (start)
+- Story 4: Configuration File Includes (start)
 
 ### Week 2
 
 **Days 1-2**:
-- Story 5: Configuration File Includes (complete)
+- Story 4: Configuration File Includes (complete)
 - Story 3: CLI Management Tool
-- Story 7: Enhanced Observability Metrics
 
 **Days 3-4**:
-- Story 4: Grafana Dashboard Templates
-- Story 6: Operational Runbooks
+- Story 5: Operational Runbooks
+- Story 6: Enhanced Observability Metrics
 
 **Day 5**:
-- Story 8: Integration Testing & Documentation
+- Story 7: Integration Testing & Documentation
 - Sprint review preparation
 - Release preparation (v0.6.0)
 
@@ -1295,15 +1166,14 @@ OpenGSLB/
 - Defer advanced features (interactive mode, etc.) to future sprints
 - Keep command surface small
 
-### Risk 4: Dashboard Grafana Version Compatibility
+### Risk 4: CLI Scope Creep
 
-**Probability**: Low  
+**Probability**: Medium  
 **Impact**: Low  
 **Mitigation**:
-- Target Grafana 9.x+ (widely deployed)
-- Test on 9.x and 10.x
-- Document minimum version requirements
-- Use stable panel types only
+- Focus on essential commands first
+- Defer advanced features (interactive mode, etc.) to future sprints
+- Keep command surface small
 
 ---
 
@@ -1402,7 +1272,7 @@ Based on roadmap, Sprint 7 will likely focus on:
 | Health status API | REST API | ✅ Sprint 3 |
 | Override API | External tool integration | ✅ Sprint 5 |
 | **CLI tool** | `opengslb-cli` | 🎯 Sprint 6 |
-| **Grafana dashboards** | Pre-built monitoring | 🎯 Sprint 6 |
+| **Overlord dashboard** | Centralized web UI | 📅 Sprint 7-8 |
 
 ### Configuration
 
