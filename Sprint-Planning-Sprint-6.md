@@ -1272,7 +1272,7 @@ Based on roadmap, Sprint 7 will likely focus on:
 | Health status API | REST API | ✅ Sprint 3 |
 | Override API | External tool integration | ✅ Sprint 5 |
 | **CLI tool** | `opengslb-cli` | 🎯 Sprint 6 |
-| **Overlord dashboard** | Centralized web UI | 📅 Sprint 7-8 |
+| **Overlord dashboard** | Centralized web UI (Commercial) | 📅 Sprint 7-8 |
 
 ### Configuration
 
@@ -1287,12 +1287,12 @@ Based on roadmap, Sprint 7 will likely focus on:
 ## References
 
 - [ADR-015: Agent-Overwatch Architecture](./docs/ARCHITECTURE_DECISIONS.md)
+- [ADR-016: Overlord Centralized Management Dashboard](./docs/ARCHITECTURE_DECISIONS.md)
 - [Sprint 5 Planning](./Sprint%205%20Planning.md)
 - [Future Features Roadmap](./docs/roadmap/future-features.md)
 - [MaxMind GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data)
 - [oschwald/geoip2-golang](https://github.com/oschwald/geoip2-golang)
 - [spf13/cobra](https://github.com/spf13/cobra)
-- [Grafana Dashboard JSON Model](https://grafana.com/docs/grafana/latest/dashboards/json-model/)
 
 ---
 
