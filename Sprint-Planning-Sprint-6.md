@@ -59,29 +59,41 @@ As an operator, I need to route clients to the nearest datacenter based on their
 **Acceptance Criteria**:
 
 - [ ] GeoIP database integration (MaxMind GeoLite2-Country)
+- [ ] **Custom CIDR-to-region mappings for internal/private IP ranges**
+- [ ] Custom mappings evaluated BEFORE GeoIP lookup
+- [ ] Longest-prefix matching for overlapping CIDRs
 - [ ] `GeoRouter` implementation in `pkg/routing/geo.go`
 - [ ] Region-to-country/continent mapping configuration
 - [ ] Fallback to default region when geo lookup fails
-- [ ] Graceful handling of private/unroutable IPs (RFC 1918, etc.)
+- [ ] Graceful handling of unmapped private IPs (use default)
 - [ ] EDNS Client Subnet (ECS) parsing for accurate geo when behind resolvers
 - [ ] GeoIP database hot-reload without restart
+- [ ] Custom mappings hot-reload via SIGHUP
+- [ ] **API endpoints for runtime custom mapping management**
 - [ ] Database update mechanism documented
 - [ ] Unit tests with mock geo lookups
+- [ ] Unit tests for custom CIDR matching
 - [ ] Integration test verifying geo-based routing
+- [ ] Integration test for custom mapping precedence
 
 **Tasks**:
 
 - Add `github.com/oschwald/geoip2-golang` dependency
-- Implement `pkg/geo/database.go` for database loading/caching
+- Add `github.com/yl2chen/cidranger` dependency (radix tree for CIDR matching)
+- Implement `pkg/geo/database.go` for GeoIP database loading/caching
+- Implement `pkg/geo/custom.go` for custom CIDR mappings with radix tree
 - Implement `pkg/geo/lookup.go` for IP-to-location resolution
 - Implement `GeoRouter` in `pkg/routing/geo.go`
 - Add ECS parsing in DNS handler
 - Create region-to-location mapping configuration
 - Add `routing_algorithm: geolocation` support
 - Implement database file watcher for hot-reload
+- **Add API endpoints for custom mapping CRUD**
 - Write unit tests with mock database
+- Write unit tests for CIDR matching edge cases
 - Write integration tests
 - Document GeoIP database setup, updates, and licensing
+- Document custom mapping configuration and API
 
 **Configuration Example**:
 
@@ -91,8 +103,48 @@ geolocation:
   database_path: "/var/lib/opengslb/GeoLite2-Country.mmdb"
   default_region: us-east-1  # Fallback when lookup fails
   ecs_enabled: true          # Parse EDNS Client Subnet
+  
+  # Custom IP-to-region mappings (evaluated BEFORE GeoIP lookup)
+  # Supports CIDR notation - more specific prefixes take precedence
+  custom_mappings:
+    # Internal office networks
+    - cidr: "10.1.0.0/16"      # Kentucky office
+      region: us-chicago
+      comment: "KY office - route to Chicago DC"
+    - cidr: "10.2.0.0/16"      # Texas office  
+      region: us-dallas
+      comment: "TX office - route to Dallas DC"
+    - cidr: "10.3.0.0/16"      # California office
+      region: us-west-2
+      comment: "CA office - route to Oregon DC"
+    
+    # VPN ranges
+    - cidr: "172.16.0.0/12"
+      region: us-east-1
+      comment: "VPN users default to us-east"
+    
+    # Partner networks (public IPs you want to override)
+    - cidr: "203.0.113.0/24"
+      region: ap-southeast-1
+      comment: "Partner Corp - override GeoIP to APAC"
+    
+    # Cloud provider internal ranges
+    - cidr: "100.64.0.0/10"    # AWS/Azure CGNAT range
+      region: us-east-1
+      comment: "Cloud CGNAT - default to us-east"
 
 regions:
+  - name: us-chicago
+    # No countries/continents - only used for custom mappings
+    servers:
+      - address: "10.100.1.10"
+        port: 8080
+
+  - name: us-dallas
+    servers:
+      - address: "10.100.2.10"
+        port: 8080
+
   - name: us-east-1
     countries: ["US", "CA", "MX", "BR", "AR"]
     continents: ["NA", "SA"]
@@ -116,8 +168,20 @@ regions:
 domains:
   - name: global.example.com
     routing_algorithm: geolocation
-    regions: [us-east-1, eu-west-1, ap-southeast-1]
+    regions: [us-chicago, us-dallas, us-east-1, eu-west-1, ap-southeast-1]
 ```
+
+**Custom Mapping Features**:
+
+| Feature | Description |
+|---------|-------------|
+| CIDR notation | Standard IP/prefix format (IPv4 and IPv6) |
+| Precedence | Custom mappings checked BEFORE GeoIP database |
+| Specificity | More specific prefixes win (/24 beats /16) |
+| Comments | Optional documentation field |
+| Hot-reload | SIGHUP reloads custom mappings |
+| Override public IPs | Can override GeoIP for specific public ranges |
+| API management | Add/remove mappings via API (persisted in KV) |
 
 **GeoIP Resolution Logic**:
 
@@ -125,20 +189,41 @@ domains:
 func (g *GeoRouter) Route(ctx context.Context, query *DNSQuery, pool ServerPool) (*Server, error) {
     clientIP := g.getClientIP(query)  // Check ECS first, then source IP
     
-    // Lookup country/continent
+    // 1. Check custom CIDR mappings FIRST (handles internal IPs)
+    if region := g.customMappings.Lookup(clientIP); region != "" {
+        g.metrics.CustomMappingHits.WithLabelValues(region).Inc()
+        return g.routeToRegion(ctx, region, pool)
+    }
+    
+    // 2. Check GeoIP database for public IPs
     country, continent, err := g.geo.Lookup(clientIP)
-    if err != nil || g.isPrivateIP(clientIP) {
-        // Fall back to default region
+    if err != nil {
+        // GeoIP lookup failed - use default region
+        g.metrics.GeoLookupFailures.Inc()
         return g.routeToRegion(ctx, g.config.DefaultRegion, pool)
     }
     
-    // Find matching region (country match takes precedence over continent)
+    // 3. Find matching region (country match takes precedence over continent)
     region := g.findRegionForLocation(country, continent)
     if region == "" {
         region = g.config.DefaultRegion
     }
     
     return g.routeToRegion(ctx, region, pool)
+}
+
+// CustomMappings uses a radix tree for efficient longest-prefix matching
+type CustomMappings struct {
+    tree *cidranger.PCTrieRanger  // github.com/yl2chen/cidranger
+}
+
+func (c *CustomMappings) Lookup(ip net.IP) string {
+    entries, err := c.tree.ContainingNetworks(ip)
+    if err != nil || len(entries) == 0 {
+        return ""
+    }
+    // Return most specific match (longest prefix)
+    return entries[len(entries)-1].(regionEntry).region
 }
 ```
 
@@ -147,13 +232,57 @@ func (g *GeoRouter) Route(ctx context.Context, query *DNSQuery, pool ServerPool)
 ```
 pkg/geo/
 ├── database.go      # GeoIP database loading, caching, hot-reload
-├── lookup.go        # IP-to-location resolution
+├── custom.go        # Custom CIDR mappings with radix tree
+├── lookup.go        # IP-to-location resolution (custom first, then GeoIP)
 ├── ecs.go           # EDNS Client Subnet parsing
 └── geo_test.go      # Unit tests
 
 pkg/routing/
 ├── ...existing...
 └── geo.go           # GeoRouter implementation
+```
+
+**Custom Mapping API Endpoints**:
+
+```yaml
+# List all custom mappings
+GET /api/v1/geo/mappings
+Response: 200 OK
+{
+  "mappings": [
+    {
+      "cidr": "10.1.0.0/16",
+      "region": "us-chicago",
+      "comment": "KY office - route to Chicago DC",
+      "source": "config"  # or "api" for runtime additions
+    }
+  ]
+}
+
+# Add/update a custom mapping (persisted in KV store)
+PUT /api/v1/geo/mappings
+Content-Type: application/json
+{
+  "cidr": "10.4.0.0/16",
+  "region": "us-dallas",
+  "comment": "New Denver office - route to Dallas"
+}
+Response: 201 Created
+
+# Delete a custom mapping
+DELETE /api/v1/geo/mappings/10.4.0.0%2F16
+Response: 204 No Content
+
+# Test which region an IP would route to
+GET /api/v1/geo/test?ip=10.1.50.100
+Response: 200 OK
+{
+  "ip": "10.1.50.100",
+  "region": "us-chicago",
+  "match_type": "custom_mapping",  # or "geoip", "default"
+  "matched_cidr": "10.1.0.0/16",
+  "comment": "KY office - route to Chicago DC"
+}
 ```
 
 **Definition of Done**:
@@ -276,6 +405,10 @@ As an operator, I need a CLI tool to query Overwatch status and manage backends 
 - [ ] `overrides list` command: show active overrides
 - [ ] `overrides set` command: set health override
 - [ ] `overrides clear` command: remove override
+- [ ] `geo mappings` command: list custom CIDR mappings
+- [ ] `geo add` command: add custom CIDR mapping
+- [ ] `geo remove` command: remove custom CIDR mapping
+- [ ] `geo test` command: test which region an IP routes to
 - [ ] `config validate` command: validate configuration file
 - [ ] `dnssec ds` command: show DS record for zone
 - [ ] Human-readable (default) and JSON output formats
@@ -361,6 +494,37 @@ myapp     10.0.1.10:8080   false     Maintenance window     2025-12-11T10:00:00Z
 # Clear override
 $ opengslb-cli overrides clear myapp 10.0.1.10:8080
 Override cleared for myapp/10.0.1.10:8080
+
+# List custom geo mappings
+$ opengslb-cli geo mappings
+CIDR              REGION        SOURCE   COMMENT
+10.1.0.0/16       us-chicago    config   KY office - route to Chicago DC
+10.2.0.0/16       us-dallas     config   TX office - route to Dallas DC
+10.4.0.0/16       us-dallas     api      New Denver office - route to Dallas
+172.16.0.0/12     us-east-1     config   VPN users default to us-east
+
+# Add custom geo mapping
+$ opengslb-cli geo add 10.5.0.0/16 us-west-2 --comment "Seattle office"
+Mapping added: 10.5.0.0/16 -> us-west-2
+
+# Test geo routing for an IP
+$ opengslb-cli geo test 10.1.50.100
+IP:          10.1.50.100
+Region:      us-chicago
+Match Type:  custom_mapping
+Matched:     10.1.0.0/16
+Comment:     KY office - route to Chicago DC
+
+$ opengslb-cli geo test 8.8.8.8
+IP:          8.8.8.8
+Region:      us-east-1
+Match Type:  geoip
+Country:     US
+Continent:   NA
+
+# Remove custom geo mapping
+$ opengslb-cli geo remove 10.5.0.0/16
+Mapping removed: 10.5.0.0/16
 
 # Validate configuration
 $ opengslb-cli config validate --config /etc/opengslb/overwatch.yaml
@@ -776,7 +940,8 @@ As an operator, I need additional metrics to monitor the new agent-overwatch arc
 ```go
 // Geolocation routing
 opengslb_routing_geo_decisions_total{domain, country, continent, region}
-opengslb_routing_geo_fallback_total{domain, reason}  // reason: private_ip, lookup_failed, no_match
+opengslb_routing_geo_fallback_total{domain, reason}  // reason: lookup_failed, no_match
+opengslb_routing_geo_custom_hits_total{domain, region, cidr}  // Custom mapping matches
 
 // Latency routing
 opengslb_routing_latency_selected_ms{domain, server}
@@ -972,6 +1137,7 @@ This is a more balanced sprint after the intensive Sprint 5 architecture work. T
 // go.mod additions
 require (
     github.com/oschwald/geoip2-golang v1.9.0  // GeoIP database reader
+    github.com/yl2chen/cidranger v1.0.2       // Radix tree for CIDR matching
     github.com/spf13/cobra v1.8.0              // CLI framework
 )
 ```
@@ -1009,6 +1175,7 @@ OpenGSLB/
 │   │   └── config_test.go
 │   ├── geo/                        # NEW
 │   │   ├── database.go
+│   │   ├── custom.go              # Custom CIDR mappings
 │   │   ├── lookup.go
 │   │   ├── ecs.go
 │   │   └── geo_test.go
